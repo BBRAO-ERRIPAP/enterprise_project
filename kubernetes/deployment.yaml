@@ -1,0 +1,177 @@
+# ============================================================
+# Kubernetes Deployment — Enterprise Platform
+# ============================================================
+# Apply with: kubectl apply -f kubernetes/
+# ============================================================
+
+---
+# ── Namespace ────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: enterprise-platform
+  labels:
+    app: enterprise-platform
+
+---
+# ── ConfigMap (non-secret config) ───────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: enterprise-platform
+data:
+  ENVIRONMENT: "production"
+  LOG_FORMAT: "json"
+  LOG_LEVEL: "INFO"
+  API_PREFIX: "/api/v1"
+  CACHE_TTL_SECONDS: "300"
+  DB_POOL_SIZE: "10"
+
+---
+# ── Secret (sensitive values — use Vault/Sealed Secrets in prod) ──
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-secrets
+  namespace: enterprise-platform
+type: Opaque
+stringData:
+  SECRET_KEY: "REPLACE_WITH_ACTUAL_SECRET"
+  DATABASE_URL: "postgresql://user:pass@postgres-svc:5432/enterprise_db"
+  REDIS_URL: "redis://redis-svc:6379/0"
+
+---
+# ── Deployment ────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: enterprise-platform
+  namespace: enterprise-platform
+  labels:
+    app: enterprise-platform
+    version: "1.0.0"
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: enterprise-platform
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # zero-downtime deployments
+  template:
+    metadata:
+      labels:
+        app: enterprise-platform
+    spec:
+      containers:
+        - name: app
+          image: enterprise-platform:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secrets
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+
+---
+# ── Horizontal Pod Autoscaler ─────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: enterprise-platform-hpa
+  namespace: enterprise-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: enterprise-platform
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+
+---
+# ── Service ────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: enterprise-platform-svc
+  namespace: enterprise-platform
+spec:
+  selector:
+    app: enterprise-platform
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+  type: ClusterIP
+
+---
+# ── Ingress ────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: enterprise-platform-ingress
+  namespace: enterprise-platform
+  annotations:
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  tls:
+    - hosts:
+        - api.enterprise.com
+      secretName: enterprise-tls
+  rules:
+    - host: api.enterprise.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: enterprise-platform-svc
+                port:
+                  number: 80
