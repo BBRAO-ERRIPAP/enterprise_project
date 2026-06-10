@@ -538,7 +538,7 @@ The `MetricsRegistry` tracks counters (`auth.registrations`, `order.placed`) and
 
 ## 👤 Author
 
-Sathvik Jujjuvarapu
+Nikhila Jujjuvarapu
 
 
 > This project demonstrates practical backend engineering: clean layered architecture, security best practices, comprehensive testing, and structured observability — built to a standard that reflects real production systems.
